@@ -14,8 +14,11 @@ import {
   ArrowLeft,
   DollarSign,
   LogOut,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
-import { format } from 'date-fns';
+import { format, addDays, parseISO } from 'date-fns';
+import { es } from 'date-fns/locale';
 
 interface AppointmentRow {
   id: string;
@@ -45,6 +48,7 @@ export default function AdminPage() {
 
   const [activeTab, setActiveTab] = useState<'appointments' | 'services'>('appointments');
   const [selectedDate, setSelectedDate] = useState('');
+  const [weekOffset, setWeekOffset] = useState(0);
   const [appointments, setAppointments] = useState<AppointmentRow[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [loading, setLoading] = useState(false);
@@ -85,6 +89,24 @@ export default function AdminPage() {
     setIsAuthenticated(false);
     sessionStorage.removeItem('admin_auth');
   }
+
+  function handleGoToday() {
+    setWeekOffset(0);
+    setSelectedDate(format(new Date(), 'yyyy-MM-dd'));
+  }
+
+  // Genera 7 días visibles según el desplazamiento de semana
+  const visibleDays = selectedDate
+    ? Array.from({ length: 7 }, (_, i) => {
+        const base = addDays(new Date(), weekOffset * 7 + i);
+        return {
+          dateStr: format(base, 'yyyy-MM-dd'),
+          dayName: format(base, 'EEE', { locale: es }),
+          dayNum: format(base, 'dd'),
+          monthName: format(base, 'MMM', { locale: es }),
+        };
+      })
+    : [];
 
   async function loadAppointments() {
     setLoading(true);
@@ -184,7 +206,6 @@ export default function AdminPage() {
     }
   }
 
-  // Pantalla de Login
   if (!isAuthenticated) {
     return (
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
@@ -234,10 +255,12 @@ export default function AdminPage() {
   }
 
   const dailyTotal = appointments.reduce((acc, app) => acc + (app.services?.price || 0), 0);
+  const formattedDayLabel = selectedDate
+    ? format(parseISO(selectedDate), "EEEE d 'de' MMMM", { locale: es })
+    : '';
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-20">
-      {/* Header Admin */}
       <header className="border-b border-zinc-800 bg-zinc-900/60 backdrop-blur-md sticky top-0 z-10">
         <div className="max-w-3xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -261,7 +284,6 @@ export default function AdminPage() {
           </button>
         </div>
 
-        {/* Pestañas */}
         <div className="max-w-3xl mx-auto px-4 flex gap-2 pb-3">
           <button
             onClick={() => setActiveTab('appointments')}
@@ -289,31 +311,71 @@ export default function AdminPage() {
       <main className="max-w-3xl mx-auto px-4 pt-6">
         {activeTab === 'appointments' ? (
           <div className="space-y-6">
-            {/* Filtro de Fecha y Resumen */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm text-zinc-400">
+            {/* Selector visual de días clickeables */}
+            <div className="bg-zinc-900 border border-zinc-800 p-4 rounded-2xl space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold capitalize flex items-center gap-2 text-zinc-200">
                   <Calendar className="w-4 h-4 text-amber-400" />
-                  <span>Fecha:</span>
+                  {formattedDayLabel}
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setWeekOffset((w) => w - 1)}
+                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
+                    title="Semana anterior"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleGoToday}
+                    className="text-xs px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-400 font-semibold transition"
+                  >
+                    Hoy
+                  </button>
+                  <button
+                    onClick={() => setWeekOffset((w) => w + 1)}
+                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
+                    title="Semana siguiente"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                  className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-sm text-white focus:border-amber-400 focus:outline-none"
-                />
               </div>
 
-              <div className="bg-zinc-900 border border-zinc-800 p-4 rounded-xl flex items-center justify-between">
-                <div>
-                  <p className="text-xs text-zinc-400">Turnos / Caja estimada</p>
-                  <p className="text-lg font-bold text-emerald-400">
-                    {appointments.length} turnos — {businessConfig.currency}
-                    {dailyTotal.toLocaleString()}
-                  </p>
-                </div>
-                <DollarSign className="w-6 h-6 text-emerald-400/50" />
+              <div className="grid grid-cols-7 gap-1.5">
+                {visibleDays.map((d) => {
+                  const isSelected = selectedDate === d.dateStr;
+                  return (
+                    <button
+                      key={d.dateStr}
+                      onClick={() => setSelectedDate(d.dateStr)}
+                      className={`py-2.5 px-1 rounded-xl border flex flex-col items-center transition ${
+                        isSelected
+                          ? 'bg-amber-400 text-zinc-950 border-amber-400 font-bold'
+                          : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600 text-zinc-300'
+                      }`}
+                    >
+                      <span className="text-[10px] uppercase">{d.dayName}</span>
+                      <span className="text-base font-bold my-0.5">{d.dayNum}</span>
+                      <span className="text-[10px] uppercase opacity-75">{d.monthName}</span>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+
+            {/* Resumen de caja del día */}
+            <div className="bg-zinc-900 border border-zinc-800 px-4 py-3.5 rounded-xl flex items-center justify-between">
+              <div>
+                <p className="text-xs text-zinc-400">Resumen del día seleccionado</p>
+                <p className="text-lg font-bold text-emerald-400 mt-0.5">
+                  {appointments.length} {appointments.length === 1 ? 'turno' : 'turnos'} —{' '}
+                  {businessConfig.currency}
+                  {dailyTotal.toLocaleString()}
+                </p>
+              </div>
+              <DollarSign className="w-6 h-6 text-emerald-400/50" />
             </div>
 
             {/* Lista de Turnos */}
@@ -321,7 +383,7 @@ export default function AdminPage() {
               <div className="text-sm text-zinc-400 py-8 text-center">Cargando turnos...</div>
             ) : appointments.length === 0 ? (
               <div className="bg-zinc-900/50 border border-zinc-800 rounded-2xl p-8 text-center text-sm text-zinc-400">
-                No hay turnos reservados para esta fecha.
+                No hay turnos reservados para este día.
               </div>
             ) : (
               <div className="space-y-3">
@@ -383,7 +445,6 @@ export default function AdminPage() {
           </div>
         ) : (
           <div className="space-y-6">
-            {/* Formulario para agregar nuevo servicio */}
             <form
               onSubmit={handleAddService}
               className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4"
@@ -437,7 +498,6 @@ export default function AdminPage() {
               </button>
             </form>
 
-            {/* Listado actual de servicios */}
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 <Scissors className="w-4 h-4 text-amber-400" />
