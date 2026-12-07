@@ -1,545 +1,721 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { businessConfig } from '@/lib/businessConfig';
-import {
-  Calendar,
-  Clock,
-  Lock,
-  MessageCircle,
-  Trash2,
-  Plus,
-  Scissors,
-  ArrowLeft,
-  DollarSign,
-  LogOut,
-  ChevronLeft,
-  ChevronRight,
-} from 'lucide-react';
-import { format, addDays, parseISO } from 'date-fns';
-import { es } from 'date-fns/locale';
 
-interface AppointmentRow {
+interface Property {
   id: string;
-  client_name: string;
-  client_phone: string;
-  appointment_date: string;
-  start_time: string;
-  end_time: string;
-  status: string;
-  services: { name: string; price: number } | null;
-  staff: { name: string } | null;
-}
-
-interface Service {
-  id: string;
-  name: string;
+  title: string;
+  address: string;
+  operation: 'alquiler' | 'venta' | 'temporario';
+  property_type: 'casa' | 'departamento' | 'local' | 'quinta' | 'terreno';
+  price: number | null;
+  currency: 'ARS' | 'USD';
+  badge_text: string;
   description: string;
-  duration_minutes: number;
-  price: number;
-  active: boolean;
+  status: 'disponible' | 'reservado' | 'alquilado' | 'vendido';
+  image_url: string;
+  images?: string[];
 }
 
-export default function AdminPage() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [authError, setAuthError] = useState(false);
+const STORE_ID = process.env.NEXT_PUBLIC_STORE_ID || 'inmobiliaria-colon-demo';
+const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '2473';
 
-  const [activeTab, setActiveTab] = useState<'appointments' | 'services'>('appointments');
-  const [selectedDate, setSelectedDate] = useState('');
-  const [weekOffset, setWeekOffset] = useState(0);
-  const [appointments, setAppointments] = useState<AppointmentRow[]>([]);
-  const [services, setServices] = useState<Service[]>([]);
-  const [loading, setLoading] = useState(false);
+export default function AdminInmobiliaria() {
+  // Estados de autenticación con contraseña
+  const [authorized, setAuthorized] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [pinInput, setPinInput] = useState('');
 
-  // Estados para agregar nuevo servicio
-  const [newName, setNewName] = useState('');
-  const [newDesc, setNewDesc] = useState('');
-  const [newDuration, setNewDuration] = useState(30);
-  const [newPrice, setNewPrice] = useState('');
-  const [savingService, setSavingService] = useState(false);
+  // Estados de propiedades
+  const [properties, setProperties] = useState<Property[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
 
+  // Estados de edición
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [existingImages, setExistingImages] = useState<string[]>([]);
+
+  // Campos del formulario
+  const [title, setTitle] = useState('');
+  const [address, setAddress] = useState('');
+  const [operation, setOperation] = useState<'alquiler' | 'venta'>('alquiler');
+  const [propertyType, setPropertyType] = useState<'casa' | 'departamento' | 'local' | 'quinta' | 'terreno'>('casa');
+  const [price, setPrice] = useState('');
+  const [currency, setCurrency] = useState<'ARS' | 'USD'>('ARS');
+  const [badgeText, setBadgeText] = useState('');
+  const [description, setDescription] = useState('');
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+
+  const formRef = useRef<HTMLElement | null>(null);
+
+  // Verificar si ya inició sesión en este dispositivo
   useEffect(() => {
-    setSelectedDate(format(new Date(), 'yyyy-MM-dd'));
-    const savedAuth = sessionStorage.getItem('admin_auth');
+    const savedAuth = localStorage.getItem(`admin_auth_${STORE_ID}`);
     if (savedAuth === 'true') {
-      setIsAuthenticated(true);
+      setAuthorized(true);
+      loadProperties();
     }
+    setCheckingAuth(false);
   }, []);
 
-  useEffect(() => {
-    if (!isAuthenticated || !selectedDate) return;
-    loadAppointments();
-    loadServices();
-  }, [isAuthenticated, selectedDate]);
-
-  function handleLogin(e: React.FormEvent) {
+  function handlePinSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (passwordInput === businessConfig.adminPassword) {
-      setIsAuthenticated(true);
-      setAuthError(false);
-      sessionStorage.setItem('admin_auth', 'true');
+    if (pinInput.trim() === ADMIN_PIN) {
+      localStorage.setItem(`admin_auth_${STORE_ID}`, 'true');
+      setAuthorized(true);
+      loadProperties();
     } else {
-      setAuthError(true);
+      alert('Contraseña incorrecta');
+      setPinInput('');
     }
   }
 
   function handleLogout() {
-    setIsAuthenticated(false);
-    sessionStorage.removeItem('admin_auth');
+    localStorage.removeItem(`admin_auth_${STORE_ID}`);
+    setAuthorized(false);
+    setPinInput('');
   }
 
-  function handleGoToday() {
-    setWeekOffset(0);
-    setSelectedDate(format(new Date(), 'yyyy-MM-dd'));
-  }
-
-  // Genera 7 días visibles según el desplazamiento de semana
-  const visibleDays = selectedDate
-    ? Array.from({ length: 7 }, (_, i) => {
-        const base = addDays(new Date(), weekOffset * 7 + i);
-        return {
-          dateStr: format(base, 'yyyy-MM-dd'),
-          dayName: format(base, 'EEE', { locale: es }),
-          dayNum: format(base, 'dd'),
-          monthName: format(base, 'MMM', { locale: es }),
-        };
-      })
-    : [];
-
-  async function loadAppointments() {
+  async function loadProperties() {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('appointments')
-      .select(`
-        id,
-        client_name,
-        client_phone,
-        appointment_date,
-        start_time,
-        end_time,
-        status,
-        services ( name, price ),
-        staff ( name )
-      `)
-      .eq('appointment_date', selectedDate)
-      .neq('status', 'cancelled')
-      .order('start_time', { ascending: true });
-
-    if (error) console.warn('Error cargando agenda:', error.message);
-    if (data) setAppointments(data as unknown as AppointmentRow[]);
+    const { data } = await supabase
+      .from('properties')
+      .select('*')
+      .eq('store_id', STORE_ID)
+      .order('created_at', { ascending: false });
+    if (data) setProperties(data);
     setLoading(false);
   }
 
-  async function loadServices() {
-    const { data } = await supabase
-      .from('services')
-      .select('*')
-      .eq('active', true)
-      .order('price', { ascending: true });
-    if (data) setServices(data);
+  function handleFilesChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files || []);
+    setImageFiles(files);
+    setPreviewUrls(files.map((file) => URL.createObjectURL(file)));
   }
 
-  async function handleCancelAppointment(id: string, clientName: string) {
-    const ok = confirm(`¿Cancelar el turno de ${clientName}? El horario volverá a quedar libre en la web.`);
-    if (!ok) return;
-
-    const { error } = await supabase
-      .from('appointments')
-      .update({ status: 'cancelled' })
-      .eq('id', id);
-
-    if (!error) {
-      loadAppointments();
-    }
+  function resetForm() {
+    setEditingId(null);
+    setExistingImages([]);
+    setTitle('');
+    setAddress('');
+    setOperation('alquiler');
+    setPropertyType('casa');
+    setPrice('');
+    setCurrency('ARS');
+    setBadgeText('');
+    setDescription('');
+    setImageFiles([]);
+    setPreviewUrls([]);
   }
 
-  async function handleAddService(e: React.FormEvent) {
+  function startEditing(prop: Property) {
+    setEditingId(prop.id);
+    setTitle(prop.title);
+    setAddress(prop.address);
+    setOperation(prop.operation === 'venta' ? 'venta' : 'alquiler');
+    setPropertyType(prop.property_type);
+    setPrice(prop.price && prop.price > 0 ? String(prop.price) : '');
+    setCurrency(prop.currency || 'ARS');
+    setBadgeText(prop.badge_text || '');
+    setDescription(prop.description || '');
+
+    const currentImgs =
+      prop.images && prop.images.length > 0
+        ? prop.images
+        : prop.image_url
+        ? [prop.image_url]
+        : [];
+    setExistingImages(currentImgs);
+    setImageFiles([]);
+    setPreviewUrls([]);
+
+    formRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function removeExistingImage(indexToRemove: number) {
+    setExistingImages((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!newName || !newPrice) return;
-    setSavingService(true);
+    if (!title.trim() || !address.trim()) {
+      return alert('Completá título y dirección antes de guardar.');
+    }
 
-    const { error } = await supabase.from('services').insert({
-      name: newName.trim(),
-      description: newDesc.trim(),
-      duration_minutes: Number(newDuration),
-      price: Number(newPrice),
-      active: true,
-    });
+    setUploading(true);
+    const newlyUploadedUrls: string[] = [];
 
-    setSavingService(false);
-    if (!error) {
-      setNewName('');
-      setNewDesc('');
-      setNewDuration(30);
-      setNewPrice('');
-      loadServices();
+    for (let i = 0; i < imageFiles.length; i++) {
+      const file = imageFiles[i];
+      const fileExt = file.name.split('.').pop();
+      const fileName = `${STORE_ID}/${Date.now()}_${i}.${fileExt}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('property-images')
+        .upload(fileName, file);
+
+      if (!uploadError) {
+        const { data: publicUrlData } = supabase.storage
+          .from('property-images')
+          .getPublicUrl(fileName);
+        newlyUploadedUrls.push(publicUrlData.publicUrl);
+      } else {
+        alert('Error subiendo una imagen: ' + uploadError.message);
+      }
+    }
+
+    const combinedImages = [...existingImages, ...newlyUploadedUrls];
+    const finalImages =
+      combinedImages.length > 0
+        ? combinedImages
+        : ['https://images.unsplash.com/photo-1568605114967-8130f3a36994?w=800'];
+
+    const numericPrice = price.trim() !== '' && Number(price) > 0 ? Number(price) : null;
+
+    const payload = {
+      title: title.trim(),
+      address: address.trim(),
+      operation,
+      property_type: propertyType,
+      price: numericPrice,
+      currency,
+      badge_text: badgeText.trim(),
+      description: description.trim(),
+      image_url: finalImages[0],
+      images: finalImages,
+    };
+
+    if (editingId) {
+      const { error } = await supabase
+        .from('properties')
+        .update(payload)
+        .eq('id', editingId);
+
+      setUploading(false);
+      if (error) {
+        alert('Error al actualizar: ' + error.message);
+      } else {
+        resetForm();
+        loadProperties();
+      }
+    } else {
+      const { error } = await supabase.from('properties').insert([
+        {
+          ...payload,
+          store_id: STORE_ID,
+          status: 'disponible',
+        },
+      ]);
+
+      setUploading(false);
+      if (error) {
+        alert('Error al guardar: ' + error.message);
+      } else {
+        resetForm();
+        loadProperties();
+      }
     }
   }
 
-  async function handleUpdatePrice(id: string, currentPrice: number) {
-    const input = prompt('Ingresá el nuevo precio (solo números):', String(currentPrice));
-    if (!input || isNaN(Number(input))) return;
-
-    const { error } = await supabase
-      .from('services')
-      .update({ price: Number(input) })
-      .eq('id', id);
-
-    if (!error) {
-      loadServices();
-    }
+  async function handleStatusChange(id: string, newStatus: Property['status']) {
+    await supabase.from('properties').update({ status: newStatus }).eq('id', id);
+    loadProperties();
   }
 
-  async function handleDeleteService(id: string, name: string) {
-    const ok = confirm(`¿Ocultar "${name}" de la lista de servicios?`);
-    if (!ok) return;
-
-    const { error } = await supabase
-      .from('services')
-      .update({ active: false })
-      .eq('id', id);
-
-    if (!error) {
-      loadServices();
-    }
+  async function handleDelete(id: string) {
+    if (!confirm('¿Seguro que querés eliminar esta propiedad?')) return;
+    if (editingId === id) resetForm();
+    await supabase.from('properties').delete().eq('id', id);
+    loadProperties();
   }
 
-  if (!isAuthenticated) {
+  const formatPrice = (val: number | null, curr: 'ARS' | 'USD') => {
+    if (!val || val <= 0) return 'Consultar precio';
+    const formatted = new Intl.NumberFormat('es-AR').format(val);
+    return curr === 'USD' ? `U$S ${formatted}` : `$ ${formatted}`;
+  };
+
+  if (checkingAuth) {
+    return <div style={{ minHeight: '100vh', backgroundColor: '#F4EFE8' }} />;
+  }
+
+  // Pantalla de contraseña si no está autenticado
+  if (!authorized) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+      <div
+        style={{
+          minHeight: '100vh',
+          backgroundColor: '#F4EFE8',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '20px',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+        }}
+      >
         <form
-          onSubmit={handleLogin}
-          className="max-w-sm w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4"
+          onSubmit={handlePinSubmit}
+          style={{
+            backgroundColor: '#FFFFFF',
+            padding: '36px 28px',
+            borderRadius: '14px',
+            border: '1px solid #E3DAD0',
+            maxWidth: '380px',
+            width: '100%',
+            textAlign: 'center',
+            boxShadow: '0 10px 30px rgba(44,37,32,0.08)',
+          }}
         >
-          <div className="w-12 h-12 rounded-full bg-amber-400/10 text-amber-400 flex items-center justify-center mx-auto">
-            <Lock className="w-6 h-6" />
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: '1.35rem', letterSpacing: '3px', color: '#221E1B', marginBottom: '6px' }}>
+            LEBRINI ROBBA
           </div>
-          <div className="text-center">
-            <h1 className="text-xl font-bold">{businessConfig.name}</h1>
-            <p className="text-xs text-zinc-400 mt-1">Panel de Administración</p>
+          <div style={{ fontSize: '0.68rem', letterSpacing: '2px', textTransform: 'uppercase', color: '#B85D38', fontWeight: 700, marginBottom: '18px' }}>
+            PANEL DE ADMINISTRACIÓN
           </div>
-
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Clave de acceso</label>
-            <input
-              type="password"
-              required
-              placeholder="••••"
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 focus:border-amber-400 focus:outline-none text-center text-lg tracking-widest"
-            />
-            {authError && (
-              <p className="text-xs text-red-400 mt-1.5 text-center">Clave incorrecta. Probá de nuevo.</p>
-            )}
-          </div>
-
+          <p style={{ fontSize: '0.88rem', color: '#6E5A49', margin: '0 0 20px', lineHeight: 1.5 }}>
+            Ingresá la contraseña para publicar, editar o administrar propiedades.
+          </p>
+          <input
+            type="password"
+            placeholder="Ingresá la contraseña..."
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            autoFocus
+            style={{
+              width: '100%',
+              padding: '12px 14px',
+              borderRadius: '8px',
+              border: '1px solid #D8CFC4',
+              backgroundColor: '#FAF8F5',
+              fontSize: '1rem',
+              textAlign: 'center',
+              marginBottom: '14px',
+              boxSizing: 'border-box',
+              outline: 'none',
+            }}
+          />
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-sm transition"
+            style={{
+              width: '100%',
+              padding: '13px',
+              backgroundColor: '#5C4938',
+              color: '#FFFFFF',
+              border: 'none',
+              borderRadius: '8px',
+              fontSize: '0.92rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              marginBottom: '14px',
+            }}
           >
             Ingresar al Panel
           </button>
-
-          <a
-            href="/"
-            className="block text-center text-xs text-zinc-400 hover:text-white pt-1"
-          >
-            ← Volver a la página de turnos
+          <a href="/" style={{ fontSize: '0.82rem', color: '#7A6E63', textDecoration: 'underline' }}>
+            ← Volver a la página pública
           </a>
         </form>
       </div>
     );
   }
 
-  const dailyTotal = appointments.reduce((acc, app) => acc + (app.services?.price || 0), 0);
-  const formattedDayLabel = selectedDate
-    ? format(parseISO(selectedDate), "EEEE d 'de' MMMM", { locale: es })
-    : '';
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '11px 14px',
+    borderRadius: '8px',
+    border: '1px solid #D8CFC4',
+    backgroundColor: '#FAF8F5',
+    color: '#221E1B',
+    fontSize: '0.92rem',
+    boxSizing: 'border-box',
+    outline: 'none',
+  };
+
+  const labelStyle: React.CSSProperties = {
+    display: 'block',
+    fontSize: '0.72rem',
+    fontWeight: 700,
+    letterSpacing: '0.8px',
+    textTransform: 'uppercase',
+    color: '#6E5A49',
+    marginBottom: '6px',
+  };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-20">
-      <header className="border-b border-zinc-800 bg-zinc-900/60 backdrop-blur-md sticky top-0 z-10">
-        <div className="max-w-3xl mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <a
-              href="/"
-              className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-              title="Ver web pública"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </a>
-            <div>
-              <h1 className="font-bold text-base text-amber-400">{businessConfig.name}</h1>
-              <p className="text-xs text-zinc-400">Gestión de Turnos y Precios</p>
+    <div style={{ minHeight: '100vh', backgroundColor: '#F4EFE8', color: '#221E1B', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+      <header style={{ backgroundColor: '#4E3D2E', color: '#FFFFFF', padding: '18px 24px', boxShadow: '0 2px 10px rgba(0,0,0,0.12)' }}>
+        <div style={{ maxWidth: '1040px', margin: '0 auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+          <div>
+            <div style={{ fontFamily: 'Georgia, serif', fontSize: '1.25rem', letterSpacing: '2px' }}>
+              PANEL DE GESTIÓN — LEBRINI ROBBA
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#E6C89C', letterSpacing: '1px' }}>
+              Administración de Propiedades · Colón
             </div>
           </div>
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-          >
-            <LogOut className="w-3.5 h-3.5" /> Salir
-          </button>
-        </div>
 
-        <div className="max-w-3xl mx-auto px-4 flex gap-2 pb-3">
-          <button
-            onClick={() => setActiveTab('appointments')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'appointments'
-                ? 'bg-amber-400 text-zinc-950'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            Agenda de Turnos
-          </button>
-          <button
-            onClick={() => setActiveTab('services')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'services'
-                ? 'bg-amber-400 text-zinc-950'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            Servicios y Precios
-          </button>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <a
+              href="/"
+              style={{
+                padding: '9px 16px',
+                backgroundColor: 'rgba(255,255,255,0.12)',
+                border: '1px solid rgba(255,255,255,0.35)',
+                borderRadius: '6px',
+                color: '#FFFFFF',
+                textDecoration: 'none',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+              }}
+            >
+              ← Ver web pública
+            </a>
+            <button
+              type="button"
+              onClick={handleLogout}
+              style={{
+                padding: '9px 14px',
+                backgroundColor: 'transparent',
+                border: '1px solid rgba(255,255,255,0.25)',
+                borderRadius: '6px',
+                color: '#E6C89C',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Salir
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 pt-6">
-        {activeTab === 'appointments' ? (
-          <div className="space-y-6">
-            {/* Selector visual de días clickeables */}
-            <div className="bg-zinc-900 border border-zinc-800 p-4 rounded-2xl space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold capitalize flex items-center gap-2 text-zinc-200">
-                  <Calendar className="w-4 h-4 text-amber-400" />
-                  {formattedDayLabel}
-                </span>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => setWeekOffset((w) => w - 1)}
-                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-                    title="Semana anterior"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={handleGoToday}
-                    className="text-xs px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-400 font-semibold transition"
-                  >
-                    Hoy
-                  </button>
-                  <button
-                    onClick={() => setWeekOffset((w) => w + 1)}
-                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition"
-                    title="Semana siguiente"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-7 gap-1.5">
-                {visibleDays.map((d) => {
-                  const isSelected = selectedDate === d.dateStr;
-                  return (
-                    <button
-                      key={d.dateStr}
-                      onClick={() => setSelectedDate(d.dateStr)}
-                      className={`py-2.5 px-1 rounded-xl border flex flex-col items-center transition ${
-                        isSelected
-                          ? 'bg-amber-400 text-zinc-950 border-amber-400 font-bold'
-                          : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600 text-zinc-300'
-                      }`}
-                    >
-                      <span className="text-[10px] uppercase">{d.dayName}</span>
-                      <span className="text-base font-bold my-0.5">{d.dayNum}</span>
-                      <span className="text-[10px] uppercase opacity-75">{d.monthName}</span>
-                    </button>
-                  );
-                })}
-              </div>
+      <main style={{ maxWidth: '1040px', margin: '0 auto', padding: '32px 20px 64px' }}>
+        <section
+          ref={formRef}
+          style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: '14px',
+            border: editingId ? '2px solid #B85D38' : '1px solid #E3DAD0',
+            boxShadow: '0 6px 24px rgba(44,37,32,0.06)',
+            padding: '28px',
+            marginBottom: '40px',
+          }}
+        >
+          <div style={{ borderBottom: '1px solid #EFE9E1', paddingBottom: '14px', marginBottom: '22px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <h1 style={{ margin: 0, fontFamily: 'Georgia, serif', fontSize: '1.45rem', fontWeight: 400, color: '#221E1B' }}>
+                {editingId ? 'Editando propiedad' : 'Publicar nueva propiedad'}
+              </h1>
+              <p style={{ margin: '4px 0 0', fontSize: '0.85rem', color: '#7A6E63' }}>
+                {editingId
+                  ? 'Modificá los datos o fotos que necesites y guardá los cambios.'
+                  : 'Podés seleccionar una o varias fotos juntas desde tu galería.'}
+              </p>
             </div>
 
-            {/* Resumen de caja del día */}
-            <div className="bg-zinc-900 border border-zinc-800 px-4 py-3.5 rounded-xl flex items-center justify-between">
-              <div>
-                <p className="text-xs text-zinc-400">Resumen del día seleccionado</p>
-                <p className="text-lg font-bold text-emerald-400 mt-0.5">
-                  {appointments.length} {appointments.length === 1 ? 'turno' : 'turnos'} —{' '}
-                  {businessConfig.currency}
-                  {dailyTotal.toLocaleString()}
-                </p>
-              </div>
-              <DollarSign className="w-6 h-6 text-emerald-400/50" />
-            </div>
-
-            {/* Lista de Turnos */}
-            {loading ? (
-              <div className="text-sm text-zinc-400 py-8 text-center">Cargando turnos...</div>
-            ) : appointments.length === 0 ? (
-              <div className="bg-zinc-900/50 border border-zinc-800 rounded-2xl p-8 text-center text-sm text-zinc-400">
-                No hay turnos reservados para este día.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {appointments.map((app) => {
-                  const cleanPhone = app.client_phone.replace(/\D/g, '');
-                  const waPhone = cleanPhone.startsWith('54') ? cleanPhone : `549${cleanPhone}`;
-                  const reminderText = encodeURIComponent(
-                    `Hola ${app.client_name}! Te recordamos tu turno en ${businessConfig.name} el ${app.appointment_date} a las ${app.start_time.slice(0, 5)} hs (${app.services?.name}).`
-                  );
-
-                  return (
-                    <div
-                      key={app.id}
-                      className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded-md bg-amber-400/15 text-amber-400 font-bold text-sm">
-                            {app.start_time.slice(0, 5)} hs
-                          </span>
-                          <span className="font-semibold text-base">{app.client_name}</span>
-                        </div>
-                        <p className="text-xs text-zinc-400">
-                          {app.services?.name} • Con{' '}
-                          <span className="text-zinc-200 font-medium">{app.staff?.name}</span> •{' '}
-                          <span className="text-emerald-400 font-medium">
-                            {businessConfig.currency}
-                            {app.services?.price.toLocaleString()}
-                          </span>
-                        </p>
-                        <p className="text-xs text-zinc-500 flex items-center gap-1">
-                          <Clock className="w-3 h-3" /> Hasta {app.end_time.slice(0, 5)} hs • Tel:{' '}
-                          {app.client_phone}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={`https://wa.me/${waPhone}?text=${reminderText}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
-                        >
-                          <MessageCircle className="w-4 h-4" /> Recordar
-                        </a>
-                        <button
-                          onClick={() => handleCancelAppointment(app.id, app.client_name)}
-                          className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
-                          title="Cancelar turno"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+            {editingId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '6px',
+                  border: '1px solid #C8BBAE',
+                  backgroundColor: '#FAF8F5',
+                  color: '#5C4938',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                ✕ Cancelar edición
+              </button>
             )}
           </div>
-        ) : (
-          <div className="space-y-6">
-            <form
-              onSubmit={handleAddService}
-              className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4"
-            >
-              <div className="flex items-center gap-2 text-sm font-semibold text-amber-400">
-                <Plus className="w-4 h-4" />
-                <span>Agregar Nuevo Servicio</span>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  placeholder="Nombre (ej: Corte + Cejas)"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:border-amber-400 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  placeholder="Descripción corta (opcional)"
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:border-amber-400 focus:outline-none"
-                />
-                <select
-                  value={newDuration}
-                  onChange={(e) => setNewDuration(Number(e.target.value))}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:border-amber-400 focus:outline-none"
-                >
-                  <option value={30}>Duración: 30 minutos</option>
-                  <option value={60}>Duración: 60 minutos</option>
-                  <option value={90}>Duración: 90 minutos</option>
+          <form onSubmit={handleSubmit}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '18px', marginBottom: '18px' }}>
+              <div>
+                <label style={labelStyle}>Título del inmueble *</label>
+                <input type="text" placeholder="Ej: Casa 3 dormitorios" value={title} onChange={(e) => setTitle(e.target.value)} required style={inputStyle} />
+              </div>
+              <div>
+                <label style={labelStyle}>Dirección / Calle *</label>
+                <input type="text" placeholder="Ej: Calle 47 e/ 21 y 22" value={address} onChange={(e) => setAddress(e.target.value)} required style={inputStyle} />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '18px', marginBottom: '18px' }}>
+              <div>
+                <label style={labelStyle}>Operación *</label>
+                <select value={operation} onChange={(e) => setOperation(e.target.value as 'alquiler' | 'venta')} style={inputStyle}>
+                  <option value="alquiler">En Alquiler</option>
+                  <option value="venta">En Venta</option>
                 </select>
-                <input
-                  type="number"
-                  required
-                  placeholder="Precio en $ (ej: 12000)"
-                  value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm focus:border-amber-400 focus:outline-none"
-                />
+              </div>
+              <div>
+                <label style={labelStyle}>Tipo de propiedad *</label>
+                <select value={propertyType} onChange={(e) => setPropertyType(e.target.value as any)} style={inputStyle}>
+                  <option value="casa">Casa</option>
+                  <option value="departamento">Departamento</option>
+                  <option value="local">Local Comercial</option>
+                  <option value="quinta">Quinta</option>
+                  <option value="terreno">Terreno / Lote</option>
+                </select>
+              </div>
+              <div>
+                <label style={labelStyle}>Etiqueta destacada (opcional)</label>
+                <input type="text" placeholder="Ej: LISTO PARA INGRESAR" value={badgeText} onChange={(e) => setBadgeText(e.target.value)} style={inputStyle} />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '18px', marginBottom: '20px' }}>
+              <div>
+                <label style={labelStyle}>Moneda y Valor (opcional)</label>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <select value={currency} onChange={(e) => setCurrency(e.target.value as 'ARS' | 'USD')} style={{ ...inputStyle, width: '115px', flexShrink: 0, fontWeight: 700 }}>
+                    <option value="ARS">ARS ($)</option>
+                    <option value="USD">USD (U$S)</option>
+                  </select>
+                  <input type="number" placeholder="Dejar vacío para 'Consultar'" value={price} onChange={(e) => setPrice(e.target.value)} style={inputStyle} />
+                </div>
+              </div>
+              <div>
+                <label style={labelStyle}>Descripción breve (opcional)</label>
+                <input type="text" placeholder="Ej: 2 dormitorios, patio, cochera..." value={description} onChange={(e) => setDescription(e.target.value)} style={inputStyle} />
+              </div>
+            </div>
+
+            {editingId && existingImages.length > 0 && (
+              <div style={{ marginBottom: '16px' }}>
+                <label style={labelStyle}>Fotos actuales (tocá la × para quitar alguna)</label>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  {existingImages.map((url, idx) => (
+                    <div key={idx} style={{ position: 'relative', width: '74px', height: '74px' }}>
+                      <img
+                        src={url}
+                        alt={`Actual ${idx + 1}`}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '8px', border: idx === 0 ? '2px solid #5C4938' : '1px solid #D8CFC4' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeExistingImage(idx)}
+                        title="Quitar foto"
+                        style={{
+                          position: 'absolute',
+                          top: '-6px',
+                          right: '-6px',
+                          width: '22px',
+                          height: '22px',
+                          borderRadius: '50%',
+                          backgroundColor: '#C62828',
+                          color: '#FFF',
+                          border: '2px solid #FFF',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div
+              style={{
+                backgroundColor: '#FAF8F5',
+                border: '1px dashed #C8BBAE',
+                borderRadius: '10px',
+                padding: '16px 20px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '16px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                {previewUrls.length > 0 ? (
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {previewUrls.map((url, idx) => (
+                      <img
+                        key={idx}
+                        src={url}
+                        alt={`Nueva ${idx + 1}`}
+                        style={{ width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px', border: '2px solid #B85D38' }}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ width: '64px', height: '64px', borderRadius: '8px', backgroundColor: '#EDE6DC', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.72rem', color: '#7A6E63', textAlign: 'center' }}>
+                    {editingId ? '+ Fotos' : 'Sin fotos'}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    style={{
+                      display: 'inline-block',
+                      padding: '8px 16px',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #C8BBAE',
+                      borderRadius: '6px',
+                      fontSize: '0.84rem',
+                      fontWeight: 600,
+                      color: '#4E3D2E',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {imageFiles.length > 0
+                      ? `Cambiar selección (${imageFiles.length} nuevas)`
+                      : editingId
+                      ? 'Agregar más fotos'
+                      : 'Seleccionar fotos (1 o varias)'}
+                    <input type="file" accept="image/*" multiple onChange={handleFilesChange} style={{ display: 'none' }} />
+                  </label>
+                  <div style={{ fontSize: '0.76rem', color: '#7A6E63', marginTop: '4px' }}>
+                    {editingId
+                      ? 'Las fotos nuevas se suman a las actuales.'
+                      : 'La primera foto será la portada principal.'}
+                  </div>
+                </div>
               </div>
 
               <button
                 type="submit"
-                disabled={savingService}
-                className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-xs transition"
+                disabled={uploading}
+                style={{
+                  padding: '13px 28px',
+                  backgroundColor: uploading ? '#8C7A6B' : editingId ? '#B85D38' : '#5C4938',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontSize: '0.9rem',
+                  fontWeight: 700,
+                  cursor: uploading ? 'not-allowed' : 'pointer',
+                }}
               >
-                {savingService ? 'Guardando...' : 'Guardar Servicio'}
+                {uploading
+                  ? 'Guardando...'
+                  : editingId
+                  ? '✓ Guardar Cambios'
+                  : '+ Publicar Propiedad'}
               </button>
-            </form>
-
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                <Scissors className="w-4 h-4 text-amber-400" />
-                <span>Servicios Activos</span>
-              </div>
-
-              {services.map((srv) => (
-                <div
-                  key={srv.id}
-                  className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex items-center justify-between gap-4"
-                >
-                  <div>
-                    <h3 className="font-semibold text-sm">{srv.name}</h3>
-                    <p className="text-xs text-zinc-400">
-                      {srv.duration_minutes} min •{' '}
-                      <span className="text-amber-400 font-bold">
-                        {businessConfig.currency}
-                        {srv.price.toLocaleString()}
-                      </span>
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleUpdatePrice(srv.id, srv.price)}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition"
-                    >
-                      Cambiar Precio
-                    </button>
-                    <button
-                      onClick={() => handleDeleteService(srv.id, srv.name)}
-                      className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
-                      title="Eliminar servicio"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
             </div>
-          </div>
-        )}
+          </form>
+        </section>
+
+        <section>
+          <h2 style={{ margin: '0 0 16px', fontFamily: 'Georgia, serif', fontSize: '1.35rem', fontWeight: 400 }}>
+            Propiedades Publicadas ({properties.length})
+          </h2>
+
+          {loading ? (
+            <p style={{ color: '#6E5A49' }}>Cargando propiedades...</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {properties.map((prop) => {
+                const isClosed = prop.status === 'alquilado' || prop.status === 'vendido';
+                const totalPhotos = prop.images && prop.images.length > 0 ? prop.images.length : 1;
+                const isBeingEdited = editingId === prop.id;
+
+                return (
+                  <div
+                    key={prop.id}
+                    style={{
+                      backgroundColor: isBeingEdited ? '#FFF9F5' : '#FFFFFF',
+                      borderRadius: '12px',
+                      border: isBeingEdited ? '2px solid #B85D38' : '1px solid #E3DAD0',
+                      padding: '14px 18px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '14px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                      <img
+                        src={prop.image_url}
+                        alt={prop.title}
+                        style={{ width: '68px', height: '68px', objectFit: 'cover', borderRadius: '8px', filter: isClosed ? 'grayscale(50%)' : 'none' }}
+                      />
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '1rem' }}>{prop.title}</strong>
+                          <span style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', padding: '2px 8px', borderRadius: '4px', backgroundColor: '#EFE9E1', color: '#5C4938' }}>
+                            {prop.operation}
+                          </span>
+                          <span style={{ fontSize: '0.72rem', color: '#7A6E63' }}>
+                            ({totalPhotos} {totalPhotos === 1 ? 'foto' : 'fotos'})
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.84rem', color: '#6E5A49', marginTop: '2px' }}>
+                          📍 {prop.address} · <strong>{formatPrice(prop.price, prop.currency)}</strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {(['disponible', 'alquilado', 'vendido'] as const).map((st) => (
+                        <button
+                          key={st}
+                          onClick={() => handleStatusChange(prop.id, st)}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '6px',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            textTransform: 'capitalize',
+                            border: prop.status === st ? `1px solid ${st === 'disponible' ? '#2E7D32' : '#C62828'}` : '1px solid #DDD',
+                            backgroundColor: prop.status === st ? (st === 'disponible' ? '#E8F5E9' : '#FFEBEE') : '#FFF',
+                            color: prop.status === st ? (st === 'disponible' ? '#2E7D32' : '#C62828') : '#777',
+                          }}
+                        >
+                          {st}
+                        </button>
+                      ))}
+
+                      <button
+                        onClick={() => startEditing(prop)}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #5C4938',
+                          backgroundColor: '#5C4938',
+                          color: '#FFFFFF',
+                          fontSize: '0.78rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          marginLeft: '4px',
+                        }}
+                      >
+                        Editar
+                      </button>
+
+                      <button
+                        onClick={() => handleDelete(prop.id)}
+                        style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid #E0D6CC', backgroundColor: '#FAF8F5', color: '#9E2A2B', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        Eliminar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </main>
     </div>
   );
